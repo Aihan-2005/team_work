@@ -1,5 +1,6 @@
 
 
+
 from __future__ import annotations
 
 from collections import defaultdict
@@ -8,7 +9,6 @@ from dataclasses import dataclass
 from itertools import combinations
 from typing import Any, Hashable
 
-
 Cell = tuple[int, int]
 SlotId = Hashable
 _MISSING = object()
@@ -16,8 +16,7 @@ _MISSING = object()
 
 @dataclass(frozen=True, slots=True)
 class Slot:
-
-
+    """A normalized slot, with cells ordered left-to-right or top-to-bottom."""
 
     id: SlotId
     cells: tuple[Cell, ...]
@@ -27,19 +26,10 @@ class Slot:
     def length(self) -> int:
         return len(self.cells)
 
-    @property
-    def start_row(self) -> int:
-        return self.cells[0][0]
-
-    @property
-    def start_col(self) -> int:
-        return self.cells[0][1]
-
 
 @dataclass(frozen=True, slots=True)
 class Crossing:
-
-
+    """The shared cell and letter positions of two slots."""
 
     slot_a: SlotId
     index_a: int
@@ -48,306 +38,235 @@ class Crossing:
     cell: Cell
 
 
-@dataclass(frozen=True, slots=True)
-class _SlotInfo:
-    id: SlotId
-    cells: tuple[Cell, ...]
-    direction: str
-
-    @property
-    def length(self) -> int:
-        return len(self.cells)
-
-
-def _get_field(source: Any, names: tuple[str, ...], default: Any = None) -> Any:
-    """Read the first available non-None field from a mapping or object."""
+def _get(source: Any, *names: str, default: Any = None) -> Any:
+    """Get the first available field from a dictionary or an object."""
     for name in names:
-        if isinstance(source, Mapping):
-            value = source.get(name, _MISSING)
-        else:
-            value = getattr(source, name, _MISSING)
+        value = (
+            source.get(name, _MISSING)
+            if isinstance(source, Mapping)
+            else getattr(source, name, _MISSING)
+        )
         if value is not _MISSING and value is not None:
             return value
     return default
 
 
-def _normalise_direction(value: Any) -> str | None:
+def _direction(value: Any) -> str | None:
     if value is None:
         return None
 
     value = getattr(value, "value", value)
-    token = str(value).strip().lower().replace("_", "").replace("-", "")
-    token = "".join(token.split())
+    value = "".join(str(value).lower().replace("_", "").replace("-", "").split())
 
-    if token in {"a", "h", "across", "horizontal"}:
+    if value in {"a", "h", "across", "horizontal"}:
         return "across"
-    if token in {"d", "v", "down", "vertical"}:
+    if value in {"d", "v", "down", "vertical"}:
         return "down"
-    raise ValueError(
-        f"Unsupported slot direction {value!r}; use 'across' or 'down'."
-    )
+    raise ValueError(f"Invalid slot direction: {value!r}.")
 
 
-def _normalise_cell(cell: Any) -> Cell:
-    """Convert a coordinate pair/object into a validated (row, column)."""
-    if isinstance(cell, Mapping):
-        row = cell.get("row")
-        col = cell.get("col", cell.get("column"))
-    elif isinstance(cell, (tuple, list)) and len(cell) == 2:
-        row, col = cell
+def _cell(value: Any) -> Cell:
+    """Convert a coordinate pair, dictionary, or object to (row, column)."""
+    if isinstance(value, Mapping):
+        row = value.get("row")
+        col = value.get("col", value.get("column"))
+    elif isinstance(value, (tuple, list)) and len(value) == 2:
+        row, col = value
     else:
-        row = getattr(cell, "row", None)
-        col = getattr(cell, "col", getattr(cell, "column", None))
+        row = getattr(value, "row", None)
+        col = getattr(value, "col", getattr(value, "column", None))
 
     if (
-        not isinstance(row, int)
-        or isinstance(row, bool)
-        or not isinstance(col, int)
-        or isinstance(col, bool)
+        not isinstance(row, int) or isinstance(row, bool)
+        or not isinstance(col, int) or isinstance(col, bool)
+        or row < 0 or col < 0
     ):
-        raise ValueError(
-            f"Invalid cell {cell!r}; each cell must contain integer row and column."
-        )
-    if row < 0 or col < 0:
-        raise ValueError(f"Cell coordinates must be non-negative: {cell!r}.")
+        raise ValueError(f"Invalid cell: {value!r}.")
     return row, col
 
 
-def _normalise_slot(slot: Any, position: int) -> _SlotInfo:
-    """Accept the project's Slot class and common mapping/object variants."""
-    slot_id = _get_field(slot, ("id", "slot_id", "number"), default=position)
+def _make_slot(source: Any, position: int) -> Slot:
+    """Convert supported Slot formats into one consistent representation."""
+    slot_id = _get(source, "id", "slot_id", "number", default=position)
     try:
         hash(slot_id)
     except TypeError as exc:
         raise ValueError(f"Slot ID must be hashable: {slot_id!r}.") from exc
 
-    direction = _normalise_direction(
-        _get_field(slot, ("direction", "orientation"), default=None)
-    )
-    raw_cells = _get_field(
-        slot, ("cells", "ordered_cells", "coordinates"), default=None
-    )
+    direction = _direction(_get(source, "direction", "orientation"))
+    raw_cells = _get(source, "cells", "ordered_cells", "coordinates")
 
-    if raw_cells is not None:
+    if raw_cells is None:
+        start = _get(source, "start", "start_cell")
+        row = _get(source, "start_row", "row")
+        col = _get(source, "start_col", "col", "column")
+        if start is not None:
+            row, col = _cell(start)
+
+        length = _get(source, "length")
+        if direction is None:
+            raise ValueError(f"Slot {slot_id!r} needs a direction.")
+        if (
+            not isinstance(row, int) or isinstance(row, bool) or row < 0
+            or not isinstance(col, int) or isinstance(col, bool) or col < 0
+        ):
+            raise ValueError(f"Slot {slot_id!r} has an invalid starting cell.")
+        if not isinstance(length, int) or isinstance(length, bool) or length < 2:
+            raise ValueError(f"Slot {slot_id!r} must have a length of at least 2.")
+
+        if direction == "across":
+            cells = tuple((row, col + i) for i in range(length))
+        else:
+            cells = tuple((row + i, col) for i in range(length))
+    else:
         if isinstance(raw_cells, (str, bytes)):
             raise ValueError(f"Slot {slot_id!r} cells must be coordinate pairs.")
         try:
-            cells = tuple(_normalise_cell(cell) for cell in raw_cells)
+            cells = tuple(_cell(item) for item in raw_cells)
         except TypeError as exc:
-            raise ValueError(
-                f"Slot {slot_id!r} has invalid or non-iterable cells."
-            ) from exc
+            raise ValueError(f"Slot {slot_id!r} has invalid cells.") from exc
 
         if len(cells) < 2:
-            raise ValueError(
-                f"Slot {slot_id!r} has {len(cells)} cell(s); a slot must contain at least two cells."
-            )
+            raise ValueError(f"Slot {slot_id!r} must contain at least two cells.")
         if len(set(cells)) != len(cells):
-            raise ValueError(f"Slot {slot_id!r} contains a duplicate cell.")
+            raise ValueError(f"Slot {slot_id!r} contains duplicate cells.")
 
-        same_row = all(row == cells[0][0] for row, _ in cells)
-        same_col = all(col == cells[0][1] for _, col in cells)
-        across_ordered = same_row and all(
-            cells[i + 1][1] == cells[i][1] + 1
-            for i in range(len(cells) - 1)
+        across = (
+            all(r == cells[0][0] for r, _ in cells)
+            and all(cells[i + 1][1] == cells[i][1] + 1 for i in range(len(cells) - 1))
         )
-        down_ordered = same_col and all(
-            cells[i + 1][0] == cells[i][0] + 1
-            for i in range(len(cells) - 1)
+        down = (
+            all(c == cells[0][1] for _, c in cells)
+            and all(cells[i + 1][0] == cells[i][0] + 1 for i in range(len(cells) - 1))
         )
 
-        if across_ordered:
-            inferred_direction = "across"
-        elif down_ordered:
-            inferred_direction = "down"
+        if across:
+            inferred = "across"
+        elif down:
+            inferred = "down"
         else:
-            raise ValueError(
-                f"Slot {slot_id!r} cells must be contiguous and ordered horizontally "
-                "left-to-right or vertically top-to-bottom."
-            )
+            raise ValueError(f"Slot {slot_id!r} cells must be contiguous and ordered.")
 
-        if direction is not None and direction != inferred_direction:
-            raise ValueError(
-                f"Slot {slot_id!r} direction is {direction!r}, but its cells are "
-                f"ordered as {inferred_direction!r}."
-            )
-        direction = inferred_direction
+        if direction is not None and direction != inferred:
+            raise ValueError(f"Slot {slot_id!r} direction does not match its cells.")
+        direction = inferred
 
-        declared_length = _get_field(slot, ("length",), default=None)
+        declared_length = _get(source, "length")
         if declared_length is not None and declared_length != len(cells):
-            raise ValueError(
-                f"Slot {slot_id!r} declares length {declared_length}, "
-                f"but has {len(cells)} cells."
-            )
-    else:
-        start = _get_field(slot, ("start", "start_cell"), default=None)
-        start_row = _get_field(slot, ("start_row", "row"), default=None)
-        start_col = _get_field(slot, ("start_col", "col", "column"), default=None)
-        if start is not None:
-            start_row, start_col = _normalise_cell(start)
+            raise ValueError(f"Slot {slot_id!r} has an incorrect declared length.")
 
-        length = _get_field(slot, ("length",), default=None)
-        if direction is None:
-            raise ValueError(f"Slot {slot_id!r} needs cells or a valid direction.")
-        if (
-            not isinstance(start_row, int)
-            or isinstance(start_row, bool)
-            or not isinstance(start_col, int)
-            or isinstance(start_col, bool)
-            or start_row < 0
-            or start_col < 0
-        ):
-            raise ValueError(f"Slot {slot_id!r} has an invalid start coordinate.")
-        if not isinstance(length, int) or isinstance(length, bool) or length < 2:
-            raise ValueError(
-                f"Slot {slot_id!r} length must be an integer of at least 2."
-            )
-
-        if direction == "across":
-            cells = tuple((start_row, start_col + offset) for offset in range(length))
-        else:
-            cells = tuple((start_row + offset, start_col) for offset in range(length))
-
-    return _SlotInfo(id=slot_id, cells=cells, direction=direction or "unknown")
+    return Slot(slot_id, cells, direction or "unknown")
 
 
-def _normalise_slots(slots: Iterable[Any]) -> tuple[_SlotInfo, ...]:
+def _make_slots(slots: Iterable[Any]) -> tuple[Slot, ...]:
     if isinstance(slots, (str, bytes)):
-        raise TypeError("slots must be an iterable of slot objects, not a string.")
-    try:
-        slot_items = tuple(slots)
-    except TypeError as exc:
-        raise TypeError("slots must be an iterable of slot objects.") from exc
+        raise TypeError("slots must be an iterable of Slot objects.")
 
-    infos = tuple(_normalise_slot(slot, index) for index, slot in enumerate(slot_items))
-    seen_ids: set[SlotId] = set()
-    for info in infos:
-        if info.id in seen_ids:
-            raise ValueError(f"Duplicate slot ID: {info.id!r}.")
-        seen_ids.add(info.id)
-    return infos
+    try:
+        result = tuple(_make_slot(slot, i) for i, slot in enumerate(slots))
+    except TypeError as exc:
+        raise TypeError("slots must be an iterable of Slot objects.") from exc
+
+    ids = [slot.id for slot in result]
+    if len(ids) != len(set(ids)):
+        raise ValueError("Slot IDs must be unique.")
+    return result
 
 
 def normalize_vocabulary(words: Iterable[str]) -> tuple[str, ...]:
-    """Normalize a vocabulary to unique, uppercase, sorted words.
+    """Return unique, uppercase, sorted words; ignore blank lines."""
+    source = words.splitlines() if isinstance(words, str) else words
+    result = set()
 
-    Empty lines are ignored. Internal whitespace is rejected because a single
-    crossword entry must be one contiguous word.
-    """
-    raw_words: Iterable[str] = words.splitlines() if isinstance(words, str) else words
-
-    unique_words: set[str] = set()
-    for raw_word in raw_words:
+    for raw_word in source:
         if not isinstance(raw_word, str):
-            raise TypeError(
-                f"Vocabulary entries must be strings, got {type(raw_word).__name__}."
-            )
+            raise TypeError("Every vocabulary entry must be a string.")
+
         word = raw_word.strip().upper()
         if not word:
             continue
-        if any(character.isspace() for character in word):
-            raise ValueError(
-                f"Vocabulary entry {raw_word!r} contains internal whitespace."
-            )
-        unique_words.add(word)
-    return tuple(sorted(unique_words))
+        if any(char.isspace() for char in word):
+            raise ValueError(f"Vocabulary entry {raw_word!r} contains spaces.")
+        result.add(word)
+
+    return tuple(sorted(result))
 
 
-def _make_crossings(infos: tuple[_SlotInfo, ...]) -> tuple[Crossing, ...]:
-    """Build all pairwise constraints for slots sharing a cell."""
-    cell_owners: dict[Cell, list[tuple[SlotId, int]]] = defaultdict(list)
-    for info in infos:
-        for character_index, cell in enumerate(info.cells):
-            cell_owners[cell].append((info.id, character_index))
+def _find_crossings(slots: tuple[Slot, ...]) -> tuple[Crossing, ...]:
+    """Find every pair of slots that uses the same grid cell."""
+    owners = defaultdict(list)
 
-    crossings: list[Crossing] = []
-    for cell, owners in cell_owners.items():
-        for (slot_a, index_a), (slot_b, index_b) in combinations(owners, 2):
-            crossings.append(
-                Crossing(
-                    slot_a=slot_a,
-                    index_a=index_a,
-                    slot_b=slot_b,
-                    index_b=index_b,
-                    cell=cell,
-                )
-            )
-    return tuple(crossings)
+    for slot in slots:
+        for index, cell in enumerate(slot.cells):
+            owners[cell].append((slot.id, index))
+
+    return tuple(
+        Crossing(first_id, first_index, second_id, second_index, cell)
+        for cell, cell_owners in owners.items()
+        for (first_id, first_index), (second_id, second_index)
+        in combinations(cell_owners, 2)
+    )
 
 
-def build_domains(
-    slots: Iterable[Any], words: Iterable[str]
-) -> dict[SlotId, list[str]]:
-    """Return each slot's candidate words, filtered by exact word length."""
-    infos = _normalise_slots(slots)
-    vocabulary = normalize_vocabulary(words)
-    words_by_length: dict[int, list[str]] = defaultdict(list)
-    for word in vocabulary:
-        words_by_length[len(word)].append(word)
-    return {info.id: list(words_by_length[info.length]) for info in infos}
+def build_domains(slots: Iterable[Any], words: Iterable[str]) -> dict[SlotId, list[str]]:
+    """Give each slot all vocabulary words with exactly the same length."""
+    slots = _make_slots(slots)
+    by_length = defaultdict(list)
+
+    for word in normalize_vocabulary(words):
+        by_length[len(word)].append(word)
+
+    return {slot.id: list(by_length[slot.length]) for slot in slots}
 
 
 def build_crossings(slots: Iterable[Any]) -> tuple[Crossing, ...]:
-    """Return the crossing constraints between all supplied slots."""
-    return _make_crossings(_normalise_slots(slots))
+    """Return all crossing relationships in the supplied slots."""
+    return _find_crossings(_make_slots(slots))
 
 
 class ConstraintEngine:
-    """Build domains and validate partial/complete crossword assignments.
-
-    Assignment dictionaries map a slot ID (or a Slot object) to a word.
-    Candidate words are normalized to uppercase before validation.
-    A valid assignment must satisfy all of these conditions:
-
-    * every assigned word belongs to the supplied vocabulary;
-    * its length equals the corresponding slot length;
-    * no word is used more than once;
-    * letters agree at every crossing between assigned slots.
-    """
+    """Build word domains and check partial or complete assignments."""
 
     def __init__(self, slots: Iterable[Any], words: Iterable[str]) -> None:
-        self._slots = _normalise_slots(slots)
-        self._slot_by_id = {info.id: info for info in self._slots}
+        self._slots = _make_slots(slots)
+        self._slot_by_id = {slot.id: slot for slot in self._slots}
         self._vocabulary = normalize_vocabulary(words)
-        self._vocabulary_set = frozenset(self._vocabulary)
 
-        words_by_length: dict[int, tuple[str, ...]] = {}
-        for length in {info.length for info in self._slots}:
+        words_by_length = defaultdict(tuple)
+        for length in {slot.length for slot in self._slots}:
             words_by_length[length] = tuple(
                 word for word in self._vocabulary if len(word) == length
             )
-        self._domains: dict[SlotId, tuple[str, ...]] = {
-            info.id: words_by_length[info.length] for info in self._slots
+
+        self._domains = {
+            slot.id: words_by_length[slot.length] for slot in self._slots
         }
-        # Used by constant-time candidate membership checks in check_consistency.
-        self._domain_sets: dict[SlotId, frozenset[str]] = {
-            slot_id: frozenset(domain) for slot_id, domain in self._domains.items()
+        self._domain_sets = {
+            slot_id: set(domain) for slot_id, domain in self._domains.items()
         }
 
-        self._crossings = _make_crossings(self._slots)
-        crossings_by_slot: dict[SlotId, list[Crossing]] = {
-            info.id: [] for info in self._slots
-        }
-        neighbors: dict[SlotId, set[SlotId]] = {
-            info.id: set() for info in self._slots
-        }
+        self._crossings = _find_crossings(self._slots)
+        crossings_by_slot = {slot.id: [] for slot in self._slots}
+        neighbors = {slot.id: set() for slot in self._slots}
+
         for crossing in self._crossings:
             crossings_by_slot[crossing.slot_a].append(crossing)
             crossings_by_slot[crossing.slot_b].append(crossing)
             neighbors[crossing.slot_a].add(crossing.slot_b)
             neighbors[crossing.slot_b].add(crossing.slot_a)
+
+        order = {slot.id: i for i, slot in enumerate(self._slots)}
         self._crossings_by_slot = {
             slot_id: tuple(items) for slot_id, items in crossings_by_slot.items()
         }
-        self._slot_order = {info.id: index for index, info in enumerate(self._slots)}
         self._neighbors = {
-            slot_id: tuple(sorted(items, key=lambda item: self._slot_order[item]))
+            slot_id: tuple(sorted(items, key=order.get))
             for slot_id, items in neighbors.items()
         }
 
     @property
     def slot_ids(self) -> tuple[SlotId, ...]:
-        return tuple(info.id for info in self._slots)
+        return tuple(slot.id for slot in self._slots)
 
     @property
     def vocabulary(self) -> tuple[str, ...]:
@@ -355,76 +274,57 @@ class ConstraintEngine:
 
     @property
     def domains(self) -> dict[SlotId, list[str]]:
-        """A defensive copy; callers cannot mutate the engine's base domains."""
-        return {slot_id: list(domain) for slot_id, domain in self._domains.items()}
+        return {slot_id: list(words) for slot_id, words in self._domains.items()}
 
     @property
     def crossings(self) -> tuple[Crossing, ...]:
         return self._crossings
 
-    def domain_for(self, slot: Any) -> list[str]:
-        """Return a copy of the initial domain for one slot."""
-        slot_id = self._resolve_slot_id(slot)
-        return list(self._domains[slot_id])
-
-    def crossings_for(self, slot: Any) -> tuple[Crossing, ...]:
-        """Return all crossing constraints involving ``slot``."""
-        slot_id = self._resolve_slot_id(slot)
-        return self._crossings_by_slot[slot_id]
-
-    def neighbors_for(self, slot: Any) -> tuple[SlotId, ...]:
-        """Return slot IDs that share at least one cell with ``slot``."""
-        slot_id = self._resolve_slot_id(slot)
-        return self._neighbors[slot_id]
-
-    def _resolve_slot_id(self, slot_or_id: Any) -> SlotId:
+    def _slot_id(self, slot: Any) -> SlotId:
         try:
-            if slot_or_id in self._slot_by_id:
-                return slot_or_id
+            if slot in self._slot_by_id:
+                return slot
         except TypeError:
             pass
 
-        possible_id = _get_field(
-            slot_or_id, ("id", "slot_id", "number"), default=_MISSING
-        )
-        if possible_id is not _MISSING:
-            try:
-                if possible_id in self._slot_by_id:
-                    return possible_id
-            except TypeError:
-                pass
-        raise KeyError(f"Unknown slot or slot ID: {slot_or_id!r}.")
+        possible_id = _get(slot, "id", "slot_id", "number", default=_MISSING)
+        try:
+            if possible_id is not _MISSING and possible_id in self._slot_by_id:
+                return possible_id
+        except TypeError:
+            pass
 
-    def _normalise_assignments(
-        self, assignments: Mapping[Any, str]
-    ) -> dict[SlotId, str]:
+        raise KeyError(f"Unknown slot: {slot!r}.")
+
+    def domain_for(self, slot: Any) -> list[str]:
+        return list(self._domains[self._slot_id(slot)])
+
+    def crossings_for(self, slot: Any) -> tuple[Crossing, ...]:
+        return self._crossings_by_slot[self._slot_id(slot)]
+
+    def neighbors_for(self, slot: Any) -> tuple[SlotId, ...]:
+        return self._neighbors[self._slot_id(slot)]
+
+    def _assignments(self, assignments: Mapping[Any, str]) -> dict[SlotId, str]:
         if not isinstance(assignments, Mapping):
-            raise TypeError("assignments must be a mapping of slot IDs to words.")
+            raise TypeError("assignments must be a mapping.")
 
-        normalized: dict[SlotId, str] = {}
+        result = {}
         for raw_slot, raw_word in assignments.items():
-            slot_id = self._resolve_slot_id(raw_slot)
-            if slot_id in normalized:
-                raise ValueError(f"Slot {slot_id!r} was assigned more than once.")
+            slot_id = self._slot_id(raw_slot)
+            if slot_id in result:
+                raise ValueError(f"Slot {slot_id!r} was assigned twice.")
             if not isinstance(raw_word, str):
-                raise TypeError(
-                    f"Assigned word for slot {slot_id!r} must be a string."
-                )
-            normalized[slot_id] = raw_word.strip().upper()
-        return normalized
+                raise TypeError("Assigned words must be strings.")
+            result[slot_id] = raw_word.strip().upper()
 
-    def _is_normalized_assignment_consistent(
-        self, assignments: Mapping[SlotId, str]
-    ) -> bool:
-        used_words: set[str] = set()
+        return result
+
+    def _is_consistent(self, assignments: Mapping[SlotId, str]) -> bool:
+        used_words = set()
 
         for slot_id, word in assignments.items():
-            info = self._slot_by_id.get(slot_id)
-            if info is None:
-                return False
-            if word not in self._vocabulary_set:
-                return False
-            if word not in self._domain_sets[slot_id]:
+            if slot_id not in self._domain_sets or word not in self._domain_sets[slot_id]:
                 return False
             if word in used_words:
                 return False
@@ -433,99 +333,69 @@ class ConstraintEngine:
         for crossing in self._crossings:
             word_a = assignments.get(crossing.slot_a)
             word_b = assignments.get(crossing.slot_b)
-            if word_a is None or word_b is None:
-                continue
-            if word_a[crossing.index_a] != word_b[crossing.index_b]:
-                return False
+            if word_a is not None and word_b is not None:
+                if word_a[crossing.index_a] != word_b[crossing.index_b]:
+                    return False
+
         return True
 
-    def is_partial_assignment_consistent(
-        self, assignments: Mapping[Any, str]
-    ) -> bool:
-        """Return whether all currently assigned slots are mutually consistent."""
+    def is_partial_assignment_consistent(self, assignments: Mapping[Any, str]) -> bool:
         try:
-            normalized = self._normalise_assignments(assignments)
+            return self._is_consistent(self._assignments(assignments))
         except (KeyError, TypeError, ValueError):
             return False
-        return self._is_normalized_assignment_consistent(normalized)
 
-    def is_complete_assignment_consistent(
-        self, assignments: Mapping[Any, str]
-    ) -> bool:
-        """Return True only when every slot is assigned and the result is valid."""
+    def is_complete_assignment_consistent(self, assignments: Mapping[Any, str]) -> bool:
         try:
-            normalized = self._normalise_assignments(assignments)
+            normalized = self._assignments(assignments)
         except (KeyError, TypeError, ValueError):
             return False
-        return (
-            len(normalized) == len(self._slots)
-            and self._is_normalized_assignment_consistent(normalized)
-        )
 
-    def check_consistency(
-        self, slot: Any, word: str, assignments: Mapping[Any, str]
-    ) -> bool:
-        """Check whether ``word`` can be assigned to ``slot`` right now.
+        return len(normalized) == len(self._slots) and self._is_consistent(normalized)
 
-        Existing assignments are validated as well, so an already-invalid
-        partial state cannot accidentally be extended.
-        """
-        slot_id = self._resolve_slot_id(slot)
+    def check_consistency(self, slot: Any, word: str, assignments: Mapping[Any, str]) -> bool:
+        slot_id = self._slot_id(slot)
         if not isinstance(word, str):
             return False
+
         candidate = word.strip().upper()
         if candidate not in self._domain_sets[slot_id]:
             return False
 
         try:
-            normalized = self._normalise_assignments(assignments)
+            normalized = self._assignments(assignments)
         except (KeyError, TypeError, ValueError):
             return False
 
-        current_word = normalized.get(slot_id)
-        if current_word is not None and current_word != candidate:
+        existing = normalized.get(slot_id)
+        if existing is not None and existing != candidate:
             return False
+
         normalized[slot_id] = candidate
-        return self._is_normalized_assignment_consistent(normalized)
+        return self._is_consistent(normalized)
 
-    def compatible_words(
-        self, slot: Any, assignments: Mapping[Any, str]
-    ) -> list[str]:
-        """Return domain values that can extend the supplied partial assignment."""
-        slot_id = self._resolve_slot_id(slot)
+    def compatible_words(self, slot: Any, assignments: Mapping[Any, str]) -> list[str]:
+        slot_id = self._slot_id(slot)
+
         try:
-            normalized = self._normalise_assignments(assignments)
+            normalized = self._assignments(assignments)
         except (KeyError, TypeError, ValueError):
             return []
-        if not self._is_normalized_assignment_consistent(normalized):
+
+        if not self._is_consistent(normalized):
             return []
 
-        current_word = normalized.get(slot_id)
-        candidates = self._domains[slot_id]
-        if current_word is not None:
-            return [current_word] if self._is_candidate_consistent(
-                slot_id, current_word, normalized
-            ) else []
-        return [
-            candidate
-            for candidate in candidates
-            if self._is_candidate_consistent(slot_id, candidate, normalized)
-        ]
+        current = normalized.get(slot_id)
+        candidates = [current] if current is not None else self._domains[slot_id]
 
-    def _is_candidate_consistent(
-        self,
-        slot_id: SlotId,
-        candidate: str,
-        normalized_assignments: Mapping[SlotId, str],
-    ) -> bool:
-        if candidate not in self._domain_sets[slot_id]:
-            return False
-        extended = dict(normalized_assignments)
-        current_word = extended.get(slot_id)
-        if current_word is not None and current_word != candidate:
-            return False
-        extended[slot_id] = candidate
-        return self._is_normalized_assignment_consistent(extended)
+        result = []
+        for word in candidates:
+            trial = dict(normalized)
+            trial[slot_id] = word
+            if self._is_consistent(trial):
+                result.append(word)
+
+        return result
 
 
 __all__ = [
