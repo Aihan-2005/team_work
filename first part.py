@@ -17,16 +17,16 @@ class Slot:
         return len(self.cells)
 
 def read_structure(path):
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f: #O(|rows|)
         rows = [line.rstrip("\r\n") for line in f]
     if not rows:
         raise ValueError("Structure file is empty")
-    width = max(map(len, rows))
-    return [row.ljust(width, "#") for row in rows]
+    width = max(map(len, rows)) #O(|columns|)
+    return [row.ljust(width, "#") for row in rows] #for rows whom dont have trailling #s
 
 def read_words(path):
     with open(path, encoding="utf-8") as f:
         return sorted({line.strip().upper() for line in f if line.strip()})
 
 def is_open(grid, r, c):
-    return 0 <= r < len(grid) and 0 <= c < len(grid[0]) and grid[r][c] == "_"
+    return 0 <= r < len(grid) and 0 <= c < len(grid[0]) and grid[r][c] == "_" #to_check wether index (r,c) is within the grid and the grid value is _ meaning it is opened
