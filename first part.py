@@ -1,32 +1,51 @@
+"""Simple input helpers for Part 1 of the crossword assignment."""
 
-"""Baseline crossword solver for AI Homework 2 (Python 3 standard library only)."""
-import argparse
-import time
 from dataclasses import dataclass
+from os import PathLike
+from typing import Sequence
+
 
 @dataclass(frozen=True)
 class Slot:
     number: int
     row: int
     col: int
-    direction: str  # A = across, D = down
-    cells: tuple
+    direction: str  # "A" = across, "D" = down
+    cells: tuple[tuple[int, int], ...]
 
     @property
-    def length(self):
+    def length(self) -> int:
         return len(self.cells)
 
-def read_structure(path):
-    with open(path, encoding="utf-8") as f: #O(|rows|)
-        rows = [line.rstrip("\r\n") for line in f]
+
+def read_structure(path: str | PathLike[str]) -> list[str]:
+    """Read the crossword structure and pad short rows with blocked cells."""
+    with open(path, "r", encoding="utf-8-sig") as file:
+        rows = [line.rstrip("\r\n") for line in file]
+
     if not rows:
-        raise ValueError("Structure file is empty")
-    width = max(map(len, rows)) #O(|columns|)
-    return [row.ljust(width, "#") for row in rows] #for rows whom dont have trailling #s
+        raise ValueError("Structure file is empty.")
 
-def read_words(path):
-    with open(path, encoding="utf-8") as f:
-        return sorted({line.strip().upper() for line in f if line.strip()})
+    if any(set(row) - {"_", "#"} for row in rows):
+        raise ValueError("Structure may contain only '_' and '#'.")
 
-def is_open(grid, r, c):
-    return 0 <= r < len(grid) and 0 <= c < len(grid[0]) and grid[r][c] == "_" #to_check wether index (r,c) is within the grid and the grid value is _ meaning it is opened
+    width = max(len(row) for row in rows)
+    if width == 0:
+        raise ValueError("Structure rows cannot be empty.")
+
+    return [row.ljust(width, "#") for row in rows]
+
+
+def read_words(path: str | PathLike[str]) -> list[str]:
+    """Read words, remove duplicates, and return them in uppercase."""
+    with open(path, "r", encoding="utf-8-sig") as file:
+        return sorted({line.strip().upper() for line in file if line.strip()})
+
+
+def is_open(grid: Sequence[str], row: int, col: int) -> bool:
+    """Check whether a cell exists and is open."""
+    return (
+        0 <= row < len(grid)
+        and 0 <= col < len(grid[row])
+        and grid[row][col] == "_"
+    )
