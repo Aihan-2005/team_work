@@ -1,18 +1,36 @@
-"""Read crossword files, find all across/down slots, and compute intersections."""
+"""Input loading and slot detection for the crossword project.
+
+This module is the reviewed replacement for the teammate's first-part file.
+It uses only the Python standard library.
+
+Public API:
+    read_structure(path) -> list[str]
+    read_words(path) -> list[str]
+    is_open(grid, row, col) -> bool
+    find_slots(grid) -> list[Slot]
+    load_problem(structure_path, words_path) -> (grid, words, slots)
+
+Slot compatibility:
+    - ``number`` is kept for the Part 3 solver shown in the uploaded file.
+    - ``id`` and ``slot_id`` are aliases for Part 2's ConstraintEngine.
+    - ``direction`` is ``"A"`` (across) or ``"D"`` (down).
+    - ``cells`` are ordered coordinates, left-to-right or top-to-bottom.
+"""
+
+from __future__ import annotations
 
 from dataclasses import dataclass
 from os import PathLike
-from typing import Sequence
+from typing import Iterable, Sequence
+
 
 Cell = tuple[int, int]
 Grid = list[str]
-# slot id -> list of (index in this slot, other slot id, index in other slot)
-Intersections = dict[int, list[tuple[int, int, int]]]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Slot:
-    """A continuous horizontal or vertical group of open cells."""
+    """A contiguous horizontal or vertical sequence of open grid cells."""
 
     number: int
     row: int
@@ -21,124 +39,193 @@ class Slot:
     cells: tuple[Cell, ...]
 
     def __post_init__(self) -> None:
-        if self.number < 0:
-            raise ValueError("Slot number cannot be negative.")
+        if not isinstance(self.number, int) or isinstance(self.number, bool) or self.number < 0:
+            raise ValueError("Slot number must be a non-negative integer.")
         if self.direction not in {"A", "D"}:
-            raise ValueError("Slot direction must be 'A' or 'D'.")
+            raise ValueError("Slot direction must be 'A' (across) or 'D' (down).")
         if len(self.cells) < 2:
-            raise ValueError("A slot must contain at least two cells.")
-
-    @property
-    def id(self) -> int:
-        # ConstraintEngine uses this alias to identify a slot.
-        return self.number
+            raise ValueError("A crossword slot must contain at least two cells.")
 
     @property
     def length(self) -> int:
         return len(self.cells)
 
+    @property
+    def id(self) -> int:
+        """Alias used by Part 2's ConstraintEngine."""
+        return self.number
 
-def read_structure(path: str | PathLike[str]) -> Grid:
-    """Read a grid: '_' is open and '#' is blocked. Short rows are padded with '#'."""
-    try:
-        with open(path, "r", encoding="utf-8-sig") as file:
-            rows = [line.strip() for line in file]
-    except OSError as exc:
-        raise OSError(f"Cannot read structure file {path!s}: {exc}") from exc
+    @property
+    def slot_id(self) -> int:
+        """Alternative alias for integrations that use ``slot_id``."""
+        return self.number
 
-    while rows and not rows[-1]:
-        rows.pop()
 
-    if not rows:
+def _normalise_structure_rows(rows: Iterable[str]) -> Grid:
+    """Validate rows and pad shorter rows with blocked cells (``#``)."""
+    cleaned = [row.strip() for row in rows]
+
+    # Ignore extra blank lines at the very end of a text file, but reject
+    # blank rows inside the actual grid rather than silently changing it.
+    while cleaned and cleaned[-1] == "":
+        cleaned.pop()
+
+    if not cleaned:
         raise ValueError("Structure file is empty.")
-    if any(not row for row in rows):
-        raise ValueError("Structure contains an empty row.")
+    if any(row == "" for row in cleaned):
+        raise ValueError("Structure contains an empty row; every grid row must contain '#' or '_'.")
 
-    for row_number, row in enumerate(rows, start=1):
-        invalid = set(row) - {"_", "#"}
+    allowed = {"_", "#"}
+    for row_index, row in enumerate(cleaned):
+        invalid = sorted(set(row) - allowed)
         if invalid:
+            chars = ", ".join(repr(char) for char in invalid)
             raise ValueError(
-                f"Invalid character(s) in row {row_number}: {sorted(invalid)!r}"
+                f"Invalid character(s) in structure row {row_index}: {chars}. "
+                "Only '_' (open) and '#' (blocked) are allowed."
             )
 
-    width = max(len(row) for row in rows)
-    return [row.ljust(width, "#") for row in rows]
+    width = max(len(row) for row in cleaned)
+    if width == 0:
+        raise ValueError("Structure rows cannot be empty.")
+
+    # Preserve the original teammate's behaviour: ragged rows are padded
+    # on the right with blocked cells so the grid becomes rectangular.
+    return [row.ljust(width, "#") for row in cleaned]
+
+
+def read_structure(path: str | PathLike[str]) -> Grid:
+    """Read a crossword structure file and return a rectangular grid.
+
+    The file must contain only '_' and '#'. Short rows are right-padded with
+    '#', matching the behaviour in the submitted first-part code.
+    """
+    try:
+        with open(path, "r", encoding="utf-8-sig") as file:
+            rows = file.readlines()
+    except OSError as exc:
+        raise OSError(f"Could not read structure file {path!s}: {exc}") from exc
+
+    # Remove line terminators only; _normalise_structure_rows handles spaces.
+    rows = [line.rstrip("\r\n") for line in rows]
+    return _normalise_structure_rows(rows)
 
 
 def read_words(path: str | PathLike[str]) -> list[str]:
-    """Read a unique, sorted, uppercase word list."""
+    """Read, trim, uppercase, deduplicate, and alphabetically sort words.
+
+    Blank lines are ignored. The original spelling/character content is
+    otherwise preserved after uppercasing, so this function does not impose
+    an unstated ASCII-only vocabulary restriction.
+    """
     try:
         with open(path, "r", encoding="utf-8-sig") as file:
-            words = {line.strip().upper() for line in file if line.strip()}
+            words = {
+                line.strip().upper()
+                for line in file
+                if line.strip()
+            }
     except OSError as exc:
-        raise OSError(f"Cannot read words file {path!s}: {exc}") from exc
+        raise OSError(f"Could not read words file {path!s}: {exc}") from exc
 
     return sorted(words)
 
 
 def is_open(grid: Sequence[str], row: int, col: int) -> bool:
-    return (
-        0 <= row < len(grid)
-        and 0 <= col < len(grid[row])
-        and grid[row][col] == "_"
-    )
+    """Return True exactly when (row, col) is inside the grid and contains '_'."""
+    if row < 0 or col < 0 or row >= len(grid):
+        return False
+    return col < len(grid[row]) and grid[row][col] == "_"
 
 
-def _collect_cells(
-    grid: Sequence[str], row: int, col: int, direction: str
+def _collect_run(
+    grid: Sequence[str], start_row: int, start_col: int, dr: int, dc: int
 ) -> tuple[Cell, ...]:
+    """Collect a maximal contiguous run of open cells from a start position."""
     cells: list[Cell] = []
-
+    row, col = start_row, start_col
     while is_open(grid, row, col):
         cells.append((row, col))
-        if direction == "A":
-            col += 1
-        else:
-            row += 1
-
+        row += dr
+        col += dc
     return tuple(cells)
 
 
 def find_slots(grid: Sequence[str]) -> list[Slot]:
-    """Find all maximal across/down runs of at least 2 open cells.
+    """Find all across/down slots of length >= 2 in deterministic order.
 
-    Slots are numbered 0..n-1: all across slots first (row-major order),
-    then all down slots (row-major order of their start cell).
+    A cell starts an across slot when it is open and the cell immediately to
+    its left is blocked or outside the grid. The analogous rule applies to
+    down slots. Single-cell runs are deliberately ignored.
+
+    Results are sorted by:
+        1. start row,
+        2. start column,
+        3. across before down.
+
+    Slot numbers are assigned from zero after sorting, making them stable and
+    compatible with both the uploaded Part 3 fragment (``slot.number``) and
+    Part 2 (``slot.id``).
     """
-    slots: list[Slot] = []
+    if not grid:
+        raise ValueError("Cannot find slots in an empty grid.")
 
-    for direction in ("A", "D"):
-        for row in range(len(grid)):
-            for col in range(len(grid[row])):
-                if not is_open(grid, row, col):
-                    continue
-                # A slot starts only where the previous cell is not open.
-                if direction == "A" and is_open(grid, row, col - 1):
-                    continue
-                if direction == "D" and is_open(grid, row - 1, col):
-                    continue
+    width = len(grid[0])
+    if width == 0:
+        raise ValueError("Grid rows cannot be empty.")
+    if any(len(row) != width for row in grid):
+        raise ValueError("Grid must be rectangular. Call read_structure() first.")
+    for row_index, row in enumerate(grid):
+        invalid = sorted(set(row) - {"_", "#"})
+        if invalid:
+            raise ValueError(f"Invalid character(s) in grid row {row_index}: {invalid!r}.")
 
-                cells = _collect_cells(grid, row, col, direction)
+    discovered: list[tuple[int, int, str, tuple[Cell, ...]]] = []
+    height = len(grid)
+
+    for row in range(height):
+        for col in range(width):
+            if not is_open(grid, row, col):
+                continue
+
+            # Across start: open cell with a blocked/boundary cell on its left.
+            if col == 0 or not is_open(grid, row, col - 1):
+                cells = _collect_run(grid, row, col, 0, 1)
                 if len(cells) >= 2:
-                    slots.append(Slot(len(slots), row, col, direction, cells))
+                    discovered.append((row, col, "A", cells))
 
-    return slots
+            # Down start: open cell with a blocked/boundary cell above it.
+            if row == 0 or not is_open(grid, row - 1, col):
+                cells = _collect_run(grid, row, col, 1, 0)
+                if len(cells) >= 2:
+                    discovered.append((row, col, "D", cells))
+
+    direction_order = {"A": 0, "D": 1}
+    discovered.sort(key=lambda item: (item[0], item[1], direction_order[item[2]]))
+
+    return [
+        Slot(number=index, row=row, col=col, direction=direction, cells=cells)
+        for index, (row, col, direction, cells) in enumerate(discovered)
+    ]
 
 
-def build_intersections(slots: Sequence[Slot]) -> Intersections:
-    """For every slot, list (my_index, other_slot_id, other_index) crossings."""
-    cell_owners: dict[Cell, list[tuple[int, int]]] = {}
-    for slot in slots:
-        for index, cell in enumerate(slot.cells):
-            cell_owners.setdefault(cell, []).append((slot.id, index))
+def load_problem(
+    structure_path: str | PathLike[str], words_path: str | PathLike[str]
+) -> tuple[Grid, list[str], list[Slot]]:
+    """Convenience function returning ``(grid, words, slots)``."""
+    grid = read_structure(structure_path)
+    words = read_words(words_path)
+    slots = find_slots(grid)
+    return grid, words, slots
 
-    intersections: Intersections = {slot.id: [] for slot in slots}
-    for owners in cell_owners.values():
-        if len(owners) < 2:
-            continue
-        for slot_id, index in owners:
-            for other_id, other_index in owners:
-                if other_id != slot_id:
-                    intersections[slot_id].append((index, other_id, other_index))
 
-    return intersections
+__all__ = [
+    "Cell",
+    "Grid",
+    "Slot",
+    "read_structure",
+    "read_words",
+    "is_open",
+    "find_slots",
+    "load_problem",
+]
