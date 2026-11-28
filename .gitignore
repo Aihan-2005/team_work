@@ -1,1 +1,25 @@
-/.data
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Editor swap/temp files (vim)
+*.swp
+*.swo
+*~
+.DS_Store
+.vscode/
+.idea/
+
+# Data and inputs
+data/
+*.zip
+
+# Outputs and reports
+output/
+outputs/
+results/
+*.pdf
+*.log
