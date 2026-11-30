@@ -28,7 +28,7 @@ Cell = tuple[int, int]
 Grid = list[str]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class Slot:
     """A contiguous horizontal or vertical sequence of open grid cells."""
 
@@ -37,6 +37,7 @@ class Slot:
     col: int
     direction: str  # "A" = across, "D" = down
     cells: tuple[Cell, ...]
+    id: int 
 
     def __post_init__(self) -> None:
         if not isinstance(self.number, int) or isinstance(self.number, bool) or self.number < 0:
@@ -50,10 +51,7 @@ class Slot:
     def length(self) -> int:
         return len(self.cells)
 
-    @property
-    def id(self) -> int:
-        """Alias used by Part 2's ConstraintEngine."""
-        return self.number
+
 
     @property
     def slot_id(self) -> int:
@@ -204,7 +202,7 @@ def find_slots(grid: Sequence[str]) -> list[Slot]:
     discovered.sort(key=lambda item: (item[0], item[1], direction_order[item[2]]))
 
     return [
-        Slot(number=index, row=row, col=col, direction=direction, cells=cells)
+        Slot(number=index, row=row, col=col, direction=direction, cells=cells, id=index)
         for index, (row, col, direction, cells) in enumerate(discovered)
     ]
 

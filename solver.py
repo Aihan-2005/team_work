@@ -19,6 +19,39 @@ result: <hashmap>
     word_count: int 
 }
 """
+def quick_sort_wflag(L, R, arr, flag_arr):
+    if(L>=R):
+        return arr
+    l = L
+    r = R
+    #naive choice of pivot
+
+    pivot = len(flag_arr[l])
+    while l<=r:
+        while len(flag_arr[l]) < pivot:
+            l+=1
+        while len(flag_arr[r]) > pivot:
+            r-=1
+        if(l<=r):
+            #for the sake of simplicity
+            #1: Update swaped slots .id
+            temp = arr[l].id
+            arr[l].id = arr[r].id
+            arr[r].id = temp
+
+            #2: their inplacement
+            temp = arr[l]
+            arr[l] = arr[r]
+            arr[r] = temp
+            
+            #3: their inplacement in D
+            temp = flag_arr[l]
+            flag_arr[l] = flag_arr[r]
+            flag_arr[r] = temp
+            l+=1
+            r -= 1
+    quick_sort_wflag(L,r, arr, flag_arr)
+    quick_sort_wflag(l,R, arr, flag_arr)
 def collides(slot_fir, slot_sec):
     # -1 if they do not collide
     # (i,j): i = index of the first word at the collision, j = index of the second word at the collision
@@ -37,7 +70,7 @@ def collides(slot_fir, slot_sec):
 
 tried = 0
 
-def backtrack(words, slots, cur_map, possessed, pointer) -> bool:
+def backtrack(D, words, slots, cur_map, possessed, pointer) -> bool:
     # cur_map is a list of tuple indices that maps slot index i to word index j
     # cur_map[i] is -1 if slot i hasnt been mapped yet 
     # possessed is a list of booleans saying if word j is in possession
@@ -48,12 +81,12 @@ def backtrack(words, slots, cur_map, possessed, pointer) -> bool:
     if pointer == len(slots):
         return True
     cur_slot = slots[pointer]
-    for i in range(len(words)):
+    for i in range(len(D[pointer])):
         #tried is updated for every word even infeasible ones
         tried += 1
         ok_word = True
-        cand_word = words[i]
-        if possessed[i] == True or len(cand_word) != cur_slot.length:
+        cand_word = words[D[pointer][i]]
+        if possessed[cand_word] == True:
             continue
         else:
             #we need to check if this mapping of (slot, word) is sound with our current mapping
@@ -75,14 +108,14 @@ def backtrack(words, slots, cur_map, possessed, pointer) -> bool:
             if(ok_word == False):
                 continue
             else:
-                possessed[i] = True
-                cur_map[pointer] = i
+                possessed[cand_word] = True
+                cur_map[pointer] = D[pointer][i] #we match the cur_slot to that word which is D[pointer][i] which is basically the index of the cand_word in words
                 pointer += 1
                 #now with this configuration call on backtrack of pointer + 1 with the new configuration
-                if(backtrack(words, slots, cur_map, possessed, pointer) == True):
+                if(backtrack(D, words, slots, cur_map, possessed, pointer) == True):
                     return True
                 else:
-                    possessed[i] = False
+                    possessed[cand_word] = False
                     pointer -= 1
                     cur_map[pointer] = -1
                    
@@ -92,6 +125,19 @@ def backtrack(words, slots, cur_map, possessed, pointer) -> bool:
 
 def solve(structure_path: str, words_path: str):
     (grid, words, slots) = input_handler.load_problem(structure_path, words_path) 
+    #fetch D[slots] which is a list of words feasible to inplace in slots[i] which is equal to domain of slots[i] under the mono constraint of |slot[i]| = |word[i]|
+    #fabricating such would need T(n) = |slots|*|words|
+    D = [[] for _ in range(len(slots))]
+    for i in range(len(slots)):
+        for j in range(len(words)):
+            if slots[i].length == len(words[j]):
+                D[i].append(j)
+    #we pass this to backtracking instead of words as a whole
+    
+    #we also need slots be sorted via their D[i].length 
+
+    quick_sort_wflag(0, len(slots)-1, slots, D)
+
     #slots: list[slot]
     """
     slot: 
@@ -106,7 +152,10 @@ def solve(structure_path: str, words_path: str):
     # lets fit every word to every slot
     # these two are the referenced values for the recursive edits
     cur_map = [-1] * len(slots)
-    possessed = [False] * len(words)
+    possessed = {}
+    #initing possessed
+    for word in words:
+        possessed[word] = False
     pointer = 0
     
     result = {}
@@ -117,7 +166,7 @@ def solve(structure_path: str, words_path: str):
     global tried
 
     start_t = time.perf_counter()
-    if(backtrack(words, slots, cur_map, possessed, pointer) == True):
+    if(backtrack(D, words, slots, cur_map, possessed, pointer) == True):
         #update time after function call
         elapsed_t = time.perf_counter()
         result["elapsed"] = elapsed_t - start_t
